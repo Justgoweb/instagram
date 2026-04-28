@@ -1,0 +1,331 @@
+```html id="final-rgb-upgrade"
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="UTF-8">
+  <title>Hand Tracking RGB PRO</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    /* ✅ CLEAR CAMERA */
+    video {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      opacity: 1;
+      filter: none;
+    }
+
+    canvas {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+    }
+
+    #ui {
+      position: absolute;
+      top: 50%;
+      width: 100%;
+      transform: translateY(-50%);
+      text-align: center;
+      color: white;
+      font-family: monospace;
+      letter-spacing: .2em;
+    }
+  </style>
+</head>
+
+<body>
+
+  <video id="video"></video>
+  <canvas id="canvas"></canvas>
+  <div id="ui">LOADING...</div>
+
+  <script>
+    // ===== SETUP =====
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const ui = document.getElementById("ui");
+
+    function resize() {
+      canvas.width = innerWidth;
+      canvas.height = innerHeight;
+    }
+    resize(); addEventListener("resize", resize);
+
+    // ===== CONFIG =====
+    const ANCHORS_ALL = [3, 4, 7, 8, 11, 12, 15, 16, 19, 20];
+    const ACTIVE_ANCHORS = [0, 1, 2, 3, 4, 5]; // 6 anchors → 36 strings
+    const NUM = ACTIVE_ANCHORS.length;
+
+    const N = 6;
+    const STRIDE = (N + 2) * 4;
+
+    const LAG = 0.32;
+    const DAMP = 0.72;
+    const ANCHOR_LERP = 0.5;
+    const DEPTH_LERP = 0.15;
+
+    let nodes = null;
+    let ready = false;
+
+    let smoothAnchors = { Left: null, Right: null };
+    let depthBuf = new Float32Array(NUM * NUM);
+
+    // ===== HELPERS =====
+    function lerp(a, b, t) { return a + (b - a) * t; }
+
+    function toPx(lm) {
+      return {
+        x: (1 - lm.x) * canvas.width,
+        y: lm.y * canvas.height,
+        z: lm.z
+      }
+    }
+
+    // ===== INIT =====
+    function init(a, b) {
+      nodes = new Float32Array(NUM * NUM * STRIDE);
+
+      for (let i = 0; i < NUM; i++) {
+        for (let j = 0; j < NUM; j++) {
+          let base = (i * NUM + j) * STRIDE;
+
+          for (let k = 0; k < N + 2; k++) {
+            let t = k / (N + 1);
+            nodes[base + k * 4] = lerp(a[i].x, b[j].x, t);
+            nodes[base + k * 4 + 1] = lerp(a[i].y, b[j].y, t);
+          }
+        }
+      }
+    }
+
+    // ===== UPDATE =====
+    function update(a, b) {
+      for (let i = 0; i < NUM; i++) {
+        for (let j = 0; j < NUM; j++) {
+
+          let base = (i * NUM + j) * STRIDE;
+
+          nodes[base] = a[i].x;
+          nodes[base + 1] = a[i].y;
+
+          let end = base + (N + 1) * 4;
+          nodes[end] = b[j].x;
+          nodes[end + 1] = b[j].y;
+
+          for (let k = 1; k <= N; k++) {
+            let o = base + k * 4;
+            let t = k / (N + 1);
+
+            let tx = lerp(a[i].x, b[j].x, t);
+            let ty = lerp(a[i].y, b[j].y, t);
+
+            let vx = nodes[o + 2], vy = nodes[o + 3];
+            let x = nodes[o], y = nodes[o + 1];
+
+            vx = (vx + (tx - x) * LAG) * DAMP;
+            vy = (vy + (ty - y) * LAG) * DAMP;
+
+            nodes[o] = x + vx;
+            nodes[o + 1] = y + vy;
+            nodes[o + 2] = vx;
+            nodes[o + 3] = vy;
+          }
+
+          let z = (a[i].z + b[j].z) / 2;
+          let idx = i * NUM + j;
+          depthBuf[idx] = lerp(depthBuf[idx] || z, z, DEPTH_LERP);
+        }
+      }
+    }
+
+    // ===== DRAW STRINGS =====
+    function drawStrings() {
+      let order = [...Array(NUM * NUM).keys()]
+        .sort((i, j) => depthBuf[j] - depthBuf[i]);
+
+      for (let idx of order) {
+
+        let i = Math.floor(idx / NUM);
+        let j = idx % NUM;
+        let base = idx * STRIDE;
+
+        let hue = (Date.now() * 0.05 + i * 30 + j * 10) % 360;
+
+        let grad = ctx.createLinearGradient(
+          nodes[base], nodes[base + 1],
+          nodes[base + (N + 1) * 4], nodes[base + (N + 1) * 4 + 1]
+        );
+
+        grad.addColorStop(0, `hsla(${hue},100%,60%,0.05)`);
+        grad.addColorStop(.5, `hsla(${hue},100%,70%,1)`);
+        grad.addColorStop(1, `hsla(${hue},100%,60%,0.05)`);
+
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 2.2;
+
+        ctx.beginPath();
+        ctx.moveTo(nodes[base], nodes[base + 1]);
+
+        for (let k = 1; k < N + 2; k++) {
+          let o = base + k * 4;
+          ctx.lineTo(nodes[o], nodes[o + 1]);
+        }
+
+        ctx.stroke();
+      }
+    }
+
+    // ===== SKELETON =====
+    const CONNECTIONS = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [5, 9], [9, 10], [10, 11], [11, 12],
+      [9, 13], [13, 14], [14, 15], [15, 16],
+      [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]
+    ];
+
+    function drawHand(lm) {
+
+      let pts = lm.map(toPx);
+
+      const t = Date.now() * 0.002;
+      const r = Math.floor(128 + 127 * Math.sin(t));
+      const g = Math.floor(128 + 127 * Math.sin(t + 2));
+      const b = Math.floor(128 + 127 * Math.sin(t + 4));
+
+      for (let [a, bone] of CONNECTIONS) {
+
+        // glow
+        ctx.strokeStyle = `rgba(${r},${g},${b},0.18)`;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(pts[a].x, pts[a].y);
+        ctx.lineTo(pts[bone].x, pts[bone].y);
+        ctx.stroke();
+
+        // core
+        ctx.strokeStyle = `rgba(${r},${g},${b},0.9)`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(pts[a].x, pts[a].y);
+        ctx.lineTo(pts[bone].x, pts[bone].y);
+        ctx.stroke();
+      }
+
+      for (let p of pts) {
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${r},${g},${b},0.15)`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${r},${g},${b},1)`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = "white";
+        ctx.fill();
+      }
+    }
+
+    // ===== LOOP =====
+    let hands = [];
+    let handedness = [];
+
+    function loop() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (hands.length < 2) {
+        ui.innerText = "SHOW BOTH HANDS";
+        ready = false;
+      } else {
+        ui.innerText = "";
+
+        let L = null, R = null;
+
+        hands.forEach((h, i) => {
+          if (handedness[i].label === "Left") L = h;
+          else R = h;
+        });
+
+        if (L && R) {
+
+          let a = ANCHORS_ALL.map(i => toPx(L[i]));
+          let b = ANCHORS_ALL.map(i => toPx(R[i]));
+
+          if (!smoothAnchors.Left) {
+            smoothAnchors.Left = a;
+            smoothAnchors.Right = b;
+          }
+
+          for (let i = 0; i < NUM; i++) {
+            smoothAnchors.Left[i].x = lerp(smoothAnchors.Left[i].x, a[i].x, ANCHOR_LERP);
+            smoothAnchors.Left[i].y = lerp(smoothAnchors.Left[i].y, a[i].y, ANCHOR_LERP);
+
+            smoothAnchors.Right[i].x = lerp(smoothAnchors.Right[i].x, b[i].x, ANCHOR_LERP);
+            smoothAnchors.Right[i].y = lerp(smoothAnchors.Right[i].y, b[i].y, ANCHOR_LERP);
+          }
+
+          if (!ready) {
+            init(smoothAnchors.Left, smoothAnchors.Right);
+            ready = true;
+          }
+
+          update(smoothAnchors.Left, smoothAnchors.Right);
+          drawStrings();
+
+          drawHand(L);
+          drawHand(R);
+        }
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    // ===== MEDIAPIPE =====
+    const mp = new Hands({
+      locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+    });
+
+    mp.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: .7,
+      minTrackingConfidence: .7
+    });
+
+    mp.onResults(r => {
+      hands = r.multiHandLandmarks || [];
+      handedness = r.multiHandedness || [];
+    });
+
+    new Camera(video, {
+      onFrame: async () => { await mp.send({ image: video }); },
+      width: 1920, height: 1080
+    }).start().then(() => {
+      ui.innerText = "";
+      loop();
+    });
+  </script>
+
+</body>
+
+</html>
+```
